@@ -17,7 +17,6 @@ jsonc = require "luci.jsonc"
 i18n = require "luci.i18n"
 
 curl_args = { "-skfL", "--connect-timeout 3", "--retry 3", "-H 'Accept: */*'" }
-command_timeout = 300
 DIRECT_GID = 9912
 OPENWRT_ARCH = nil
 DISTRIB_ARCH = nil
@@ -37,11 +36,19 @@ if lang == "auto" then
 end
 if lang == "auto" then
 	lang = i18n.default
+	for k in util.kspairs(uci:get_all("luci", "languages") or {}) do
+		if k:sub(1, 1) ~= "." and k ~= "en" then
+			lang = k
+			break
+		end
+	end
 end
 i18n.setlanguage(lang)
 
 function echolog(...)
 	local result = table.concat({...}, " ")
+	-- Subscription URLs may contain credentials in the path or query.
+	result = result:gsub("[Hh][Tt][Tt][Pp][Ss]?://%S+", "[URL]")
 	local f, err = io.open(LOG_FILE, "a")
 	if f and err == nil then
 		f:write(result .. "\n")
@@ -1623,17 +1630,9 @@ function to_move(app_name,file)
 		end
 	end
 
-	local flag = sys.call('busybox pgrep -af "passwall2/.*'.. app_name ..'" >/dev/null')
-	if flag == 0 then
-		sys.call("/etc/init.d/passwall2 stop")
-	end
-
-	result = exec("/bin/mv", { "-f", bin_path, app_path }, nil, command_timeout) == 0
-
+	result = sys.call(string.format("/etc/init.d/passwall2 update_core %s %s %s >/dev/null 2>&1",
+		util.shellquote(app_name), util.shellquote(bin_path), util.shellquote(app_path))) == 0
 	sys.call(cmd_rm_tmp)
-	if flag == 0 then
-		sys.call("/etc/init.d/passwall2 restart >/dev/null 2>&1 &")
-	end
 
 	if not result or not fs.access(app_path) then
 		return {
@@ -2064,6 +2063,16 @@ function set_type_cbi(s)
 end
 
 function type_cbi_section(s, s2)
+	if not s2.fields.protocol then
+		local type_option = s.fields.type
+		local write_type = type_option.write
+		function type_option.write(self, section, value)
+			if value == s2.type_name then
+				self.map:del(section, "protocol")
+			end
+			return write_type(self, section, value)
+		end
+	end
 	for i, v in ipairs(s2.children) do
 		local o = s2.children[i]
 		o.section = s
